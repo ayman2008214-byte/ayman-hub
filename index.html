@@ -1,0 +1,67 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self';script-src 'unsafe-inline';style-src 'unsafe-inline';connect-src 'self' https://openrouter.ai">
+<title>AYMAN AI HUB</title><link rel="manifest" href="manifest.json">
+<style>:root{--bg:#f7fafc;--fg:#08111f;--card:#fff}.dark{--bg:#050b16;--fg:#eef4fa;--card:#0e1b31}
+body{margin:0;font:16px/1.7 Tahoma,sans-serif;background:var(--bg);color:var(--fg)}
+nav{background:#0b2447;padding:8px;display:flex;overflow-x:auto;position:sticky;top:0}nav button{background:none;color:#fff;white-space:nowrap}nav .on{border-bottom:3px solid #19a7a0}
+main{max-width:700px;margin:auto;padding:12px}button,input,textarea{font:inherit;padding:8px 12px;border:1px solid #8885;border-radius:8px;background:var(--card);color:var(--fg);margin:2px}
+textarea,input{width:100%;box-sizing:border-box}.c{background:var(--card);border-radius:10px;padding:8px 12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}.me{border-inline-start:4px solid #19a7a0}small{display:block;opacity:.6}</style>
+<nav></nav><main></main>
+<script>
+const API='https://openrouter.ai/api/v1',main=document.querySelector('main'),nav=document.querySelector('nav');
+let D={key:'',mem:[],chats:[],tasks:[],cur:null,dark:false},view='chat',running=false;
+try{D=Object.assign(D,JSON.parse(localStorage.hub||'{}'))}catch(e){}
+const save=()=>{try{localStorage.hub=JSON.stringify(D)}catch(e){alert('امتلأت مساحة التخزين، خذ نسخة احتياطية واحذف محادثات قديمة')}};
+const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
+async function login(){const v=b64(crypto.getRandomValues(new Uint8Array(48)));localStorage.verifier=v;
+ const c=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+ location.href='https://openrouter.ai/auth?callback_url='+encodeURIComponent(location.origin+location.pathname)+'&code_challenge='+c+'&code_challenge_method=S256'}
+async function post(path,body){const r=await fetch(API+path,{method:'POST',headers:{'Content-Type':'application/json',...(D.key&&{Authorization:'Bearer '+D.key})},body:JSON.stringify(body)});
+ const j=await r.json();if(!r.ok)throw Error(r.status+': '+(j.error?.message||''));return j}
+let free=null;
+async function ask(messages){let err='';
+ if(!free)try{const j=await(await fetch(API+'/models')).json();free=j.data.map(m=>m.id).filter(i=>i.endsWith(':free')).slice(0,3)}catch(e){}
+ for(const model of ['openrouter/free',...(free||[])])try{const j=await post('/chat/completions',{model,messages}),t=j.choices?.[0]?.message?.content;if(!t)throw Error('رد فارغ');return{t,m:j.model||model}}
+  catch(e){err=e.message;if(/^40[123]/.test(err))break}
+ throw Error('لا يوجد نموذج متاح الآن. '+err)}
+const system=()=>'أنت AYMAN AI HUB مساعد شخصي. أجب بلغة المستخدم ولا تدّع تنفيذ ما لم تنفذه.\nالذاكرة:\n'+D.mem.join('\n')+'\nمحادثات سابقة:\n'+D.chats.slice(-8).map(c=>c.title).join('\n')+'\nالمهام:\n'+D.tasks.slice(-8).map(t=>t.goal+(t.status=='done'?' (مكتملة)':' (غير مكتملة)')).join('\n');
+async function send(text){let c=D.chats.find(c=>c.id==D.cur);if(!c){c={id:Date.now(),title:text.slice(0,40),msgs:[],sum:'',upto:0};D.chats.push(c);D.cur=c.id}
+ c.msgs.push({role:'user',content:text});save();
+ const m=text.match(/^(?:تذكر|remember)\s*(?:أن |ان )?[:،]?\s*([\s\S]+)/i);
+ if(m){D.mem.push(m[1]);c.msgs.push({role:'assistant',content:'حُفظت في ذاكرتك الدائمة.'})}
+ else{if(c.msgs.length-c.upto>30){const cut=c.msgs.length-10;c.sum=(await ask([{role:'user',content:'لخص بدقة مع الأهداف والقرارات:\n'+c.sum+'\n'+c.msgs.slice(c.upto,cut).map(x=>x.role+': '+x.content).join('\n')}])).t;c.upto=cut}
+  const r=await ask([{role:'system',content:system()+'\nملخص هذه المحادثة: '+c.sum},...c.msgs.slice(c.upto).map(({role,content})=>({role,content}))]);
+  c.msgs.push({role:'assistant',content:r.t,model:r.m})}
+ save()}
+async function run(t){if(running)return;running=true;t.status='running';t.reason='';save();show();
+ try{if(!t.steps.length){const o=(await ask([{role:'system',content:system()},{role:'user',content:'قسّم المهمة إلى 3-8 خطوات. أعد فقط مصفوفة JSON من نصوص:\n'+t.goal}])).t;
+   t.steps=JSON.parse(o.slice(o.indexOf('['),o.lastIndexOf(']')+1)).map(s=>({title:String(s)}));save()}
+  for(const s of t.steps){if(s.result)continue;show();
+   const done=t.steps.filter(x=>x.result).map(x=>x.title+'\n'+x.result.slice(0,3000)).join('\n\n');
+   const r=await ask([{role:'system',content:system()},{role:'user',content:`الهدف: ${t.goal}\nالمنجز (لا تكرره):\n${done}\nنفذ الآن فقط: ${s.title}`}]);
+   s.result=r.t;s.model=r.m;save()}
+  t.status='done'}catch(e){t.status='paused';t.reason=e.message}
+ running=false;save();show()}
+const el=(tag,text,p={})=>Object.assign(document.createElement(tag),{textContent:text},p);
+const btn=(t,f)=>el('button',t,{onclick:async()=>{try{await f()}catch(e){alert(e.message)}}});
+const card=(t,sub,cls='')=>{const d=el('div',t,{className:'c '+cls});if(sub)d.append(el('small',sub));main.append(d);return d};
+const tabs={chat:'المحادثة',log:'السابقة',mem:'ذاكرتي',tasks:'المهام',set:'الإعدادات'};
+for(const k in tabs)nav.append(el('button',tabs[k],{id:k,onclick:()=>{view=k;show()}}));
+function show(){document.body.className=D.dark?'dark':'';for(const b of nav.children)b.className=b.id==view?'on':'';main.replaceChildren();
+ if(!D.key){main.append(btn('تسجيل الدخول والبدء مجاناً',login));return}
+ if(view=='chat'){main.append(btn('محادثة جديدة',()=>{D.cur=null;show()}));
+  for(const m of D.chats.find(c=>c.id==D.cur)?.msgs||[])card(m.content,m.model,m.role=='user'?'me':'');
+  const i=el('textarea','',{rows:3,placeholder:'اكتب رسالتك، أو: تذكر أن…'}),s=btn('إرسال',async()=>{const v=i.value.trim();if(!v)return;s.disabled=true;s.textContent='جارٍ الرد…';try{await send(v)}finally{show()}});main.append(i,s)}
+ if(view=='log')for(const c of [...D.chats].reverse())card(c.title).append(btn('فتح',()=>{D.cur=c.id;view='chat';show()}));
+ if(view=='mem')D.mem.forEach((m,n)=>card(m).append(btn('حذف',()=>{D.mem.splice(n,1);save();show()})));
+ if(view=='tasks'){const i=el('textarea','',{placeholder:'صف المهمة الكبيرة'});main.append(i,btn('بدء المهمة',()=>{if(!i.value.trim()||running)return;const t={goal:i.value,steps:[],status:'paused'};D.tasks.push(t);run(t)}));
+  for(const t of [...D.tasks].reverse()){const c=card(t.goal,{running:'قيد التنفيذ، أبقِ التطبيق مفتوحاً',paused:'متوقفة '+(t.reason||''),done:'مكتملة'}[t.status]);
+   for(const s of t.steps){const d=el('details','');d.append(el('summary',(s.result?'✓ ':'○ ')+s.title),el('div',s.result||''),el('small',s.model||''));c.append(d)}
+   if(t.status!='done'&&!running)c.append(btn('استكمال التنفيذ',()=>run(t)))}}
+ if(view=='set'){const f=el('input','',{type:'file',accept:'.json',onchange:async()=>{try{const x=JSON.parse(await f.files[0].text());if(!Array.isArray(x.chats))throw 0;D={...D,...x,key:D.key};save();show()}catch(e){alert('ملف غير صالح')}}});
+  main.append(btn('ليلي/نهاري',()=>{D.dark=!D.dark;save();show()}),btn('تنزيل نسخة احتياطية',()=>{el('a','',{href:URL.createObjectURL(new Blob([JSON.stringify({...D,key:''})])),download:'hub-backup.json'}).click()}),el('div','استعادة نسخة:'),f,btn('تسجيل الخروج',()=>{D.key='';save();show()}))}}
+(async()=>{for(const t of D.tasks)if(t.status=='running')t.status='paused';
+ const code=new URLSearchParams(location.search).get('code');
+ if(code&&localStorage.verifier){try{D.key=(await post('/auth/keys',{code,code_verifier:localStorage.verifier,code_challenge_method:'S256'})).key;save()}catch(e){alert('فشل تسجيل الدخول: '+e.message)}delete localStorage.verifier;history.replaceState(null,'',location.pathname)}
+ navigator.serviceWorker?.register('sw.js');navigator.storage?.persist?.();show()})();
+</script></html>
